@@ -1,0 +1,692 @@
+:root {
+  --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font-sans);
+  color: #f6f7fb;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+.motes-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.player-shell {
+  position: relative;
+  pointer-events: auto;
+  border-radius: var(--corner-radius, 24px);
+  background: linear-gradient(
+    152deg,
+    rgba(24, 28, 40, var(--surface-bg-top, 0.72)) 0%,
+    rgba(13, 16, 24, var(--surface-bg-bot, 0.8)) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, var(--surface-border, 0.1));
+  backdrop-filter: blur(var(--surface-blur, 22px)) saturate(1.22);
+  -webkit-backdrop-filter: blur(var(--surface-blur, 22px)) saturate(1.22);
+  box-shadow:
+    0 24px 56px rgba(0, 0, 0, var(--surface-shadow, 0.46)),
+    0 2px 10px rgba(0, 0, 0, var(--surface-shadow-sm, 0.3)),
+    inset 0 1px 0 rgba(255, 255, 255, var(--surface-highlight, 0.12));
+  transform-origin: center center;
+  transition:
+    background 0.25s ease,
+    border-color 0.25s ease,
+    box-shadow 0.25s ease,
+    border-radius 0.2s ease;
+}
+
+/* Top chamfer ambient rim sheen on the obsidian plinth */
+.player-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 18% 0%,
+    var(--accent-rim-tint, rgba(245, 158, 66, 0.14)) 0%,
+    transparent 56%
+  );
+  opacity: var(--surface-rim-opacity, 0.85);
+}
+
+/* Surface Opacity = 0 -> Zero-box pure floating mode over bare wallpaper */
+.player-shell.is-floating {
+  background: transparent;
+  border-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.player-shell.is-floating::before {
+  opacity: 0;
+}
+
+.player-shell.is-floating .track-title,
+.player-shell.is-floating .track-artist,
+.player-shell.is-floating .track-album,
+.player-shell.is-floating .eyebrow-text,
+.player-shell.is-floating .time-readout {
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.82), 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+/* Form switching */
+.form-view {
+  display: none;
+  position: relative;
+  z-index: 1;
+}
+
+.player-shell[data-form='turntable'] .view-turntable {
+  display: flex;
+}
+
+.player-shell[data-form='cassette'] .view-cassette {
+  display: flex;
+}
+
+.player-shell[data-form='editorial'] .view-editorial {
+  display: flex;
+}
+
+/* ==========================================================================
+   FORM 1: DIRECT-DRIVE TURNTABLE
+   ========================================================================== */
+.view-turntable {
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px 12px 10px;
+  width: 526px;
+  min-height: 248px;
+}
+
+.tt-platter-wrap {
+  position: relative;
+  flex: 0 0 248px;
+  width: 248px;
+  height: 224px;
+}
+
+.tt-canvas {
+  display: block;
+  width: 248px;
+  height: 224px;
+}
+
+.tt-console {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+/* ==========================================================================
+   FORM 2: TRANSLUCENT HI-FI CASSETTE DECK
+   ========================================================================== */
+.view-cassette {
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  width: 452px;
+}
+
+.cs-deck-wrap {
+  position: relative;
+  width: 424px;
+  height: 224px;
+}
+
+.cs-canvas {
+  display: block;
+  width: 424px;
+  height: 224px;
+}
+
+/* Aligned precisely inside the upper cassette paper inlay bay */
+.cs-label-overlay {
+  position: absolute;
+  left: 24px;
+  top: 20px;
+  width: 376px;
+  height: 82px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 12px 8px 11px;
+  pointer-events: none;
+}
+
+.cs-thumb-wrap {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(10, 12, 18, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  position: relative;
+}
+
+.cs-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cs-label-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cs-label-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 1px;
+}
+
+.cs-side-tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: rgba(232, 236, 246, 0.58);
+}
+
+.cs-led-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(236, 240, 248, 0.78);
+}
+
+.cs-led-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.cs-led-dot.is-live {
+  background: var(--accent-primary, #f59e42);
+  box-shadow: 0 0 8px var(--accent-glow, rgba(245, 158, 66, 0.85));
+}
+
+.cs-title {
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: #f8f9fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.24;
+}
+
+.cs-artist {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(232, 237, 247, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.cs-album {
+  font-size: 10.5px;
+  color: rgba(210, 218, 234, 0.48);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.2;
+}
+
+.cs-deck-footer {
+  width: 408px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-deck-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cs-status-cluster {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cs-rpm-chip {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  color: rgba(232, 237, 248, 0.68);
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+/* ==========================================================================
+   FORM 3: FLOATING EDITORIAL GLASS CARD
+   ========================================================================== */
+.view-editorial {
+  align-items: center;
+  gap: 20px;
+  padding: 18px 22px 18px 18px;
+  width: 468px;
+  min-height: 184px;
+}
+
+.ed-art-column {
+  position: relative;
+  flex: 0 0 144px;
+  width: 144px;
+  height: 144px;
+}
+
+.ed-art-halo {
+  position: absolute;
+  inset: -10px;
+  border-radius: 24px;
+  filter: blur(22px);
+  opacity: 0.3;
+  pointer-events: none;
+  transform: translateY(4px);
+}
+
+.ed-art-reflect {
+  position: absolute;
+  inset: 4px;
+  width: calc(100% - 8px);
+  height: calc(100% - 8px);
+  object-fit: cover;
+  border-radius: 16px;
+  filter: blur(18px) saturate(1.45);
+  transform: translateY(10px) scale(0.96);
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.ed-art-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #10131d;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.ed-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ed-art-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    140deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.03) 36%,
+    transparent 62%
+  );
+}
+
+.ed-eq-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(10, 12, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  padding-bottom: 5px;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.ed-eq-bar {
+  width: 2.5px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--accent-gradient, linear-gradient(180deg, #ffd89b, #f59e42));
+  transform-origin: bottom center;
+  transform: scaleY(0.25);
+}
+
+.ed-info-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 9px;
+}
+
+/* ==========================================================================
+   SHARED TYPOGRAPHY, PROGRESS RAIL & TACTILE TRANSPORT CONTROLS
+   ========================================================================== */
+.eyebrow-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.eyebrow-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.status-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: rgba(255, 255, 255, 0.25);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.status-dot.is-playing {
+  background: var(--accent-primary, #f59e42);
+  box-shadow: 0 0 10px var(--accent-glow, rgba(245, 158, 66, 0.9));
+}
+
+.eyebrow-text {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: rgba(235, 240, 250, 0.58);
+  white-space: nowrap;
+}
+
+.rpm-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  color: rgba(240, 244, 252, 0.72);
+  padding: 2.5px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+}
+
+.meta-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.track-title {
+  font-size: 17px;
+  font-weight: 680;
+  letter-spacing: -0.022em;
+  line-height: 1.22;
+  color: #f9fafd;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.view-editorial .track-title {
+  font-size: 19px;
+}
+
+.track-artist {
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: rgba(236, 240, 250, 0.74);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.28;
+}
+
+.track-album {
+  font-size: 11.5px;
+  font-weight: 450;
+  color: rgba(212, 220, 236, 0.48);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.28;
+}
+
+.is-hidden {
+  display: none !important;
+}
+
+/* Luminous progress rail */
+.progress-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.progress-track {
+  position: relative;
+  height: 3.5px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: visible;
+}
+
+.progress-fill {
+  position: relative;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent-gradient, linear-gradient(90deg, #f59e42, #e85d75, #ffd89b));
+  box-shadow: 0 0 var(--progress-blur, 10px) var(--accent-glow, rgba(245, 158, 66, 0.6));
+}
+
+.progress-fill::after {
+  content: '';
+  position: absolute;
+  right: -2.5px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: #fff9ef;
+  box-shadow: 0 0 8px var(--accent-glow, rgba(245, 158, 66, 0.9));
+  opacity: var(--head-dot-opacity, 0.95);
+}
+
+.time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  color: rgba(220, 228, 244, 0.54);
+}
+
+/* Tactile machined transport buttons (supports BOTH :hover and .mw-hover!) */
+.controls-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.ctrl-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.065);
+  color: rgba(244, 247, 255, 0.88);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition:
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.2s ease,
+    opacity 0.18s ease;
+}
+
+.ctrl-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  display: block;
+}
+
+.ctrl-btn:hover,
+.ctrl-btn.mw-hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+  transform: translateY(-1px) scale(1.04);
+}
+
+.ctrl-btn:active {
+  transform: scale(0.92);
+}
+
+.ctrl-btn.is-disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.ctrl-btn.is-disabled:hover,
+.ctrl-btn.is-disabled.mw-hover {
+  transform: none;
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.ctrl-btn.is-primary {
+  width: 40px;
+  height: 40px;
+  border-color: rgba(255, 255, 255, 0.24);
+  background: var(--accent-gradient, linear-gradient(135deg, #f59e42, #e85d75, #ffd89b));
+  color: var(--btn-fg, #0c0f18);
+  box-shadow:
+    0 6px 18px var(--accent-btn-shadow, rgba(245, 158, 66, 0.42)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+
+.ctrl-btn.is-primary svg {
+  width: 17px;
+  height: 17px;
+}
+
+.ctrl-btn.is-primary:hover,
+.ctrl-btn.is-primary.mw-hover {
+  transform: translateY(-1px) scale(1.06);
+  filter: brightness(1.07);
+  box-shadow:
+    0 8px 24px var(--accent-btn-shadow, rgba(245, 158, 66, 0.56)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.52);
+}
+
+.ctrl-btn.is-primary:active {
+  transform: scale(0.93);
+}
+
+.view-cassette .ctrl-btn {
+  width: 31px;
+  height: 31px;
+}
+
+.view-cassette .ctrl-btn.is-primary {
+  width: 36px;
+  height: 36px;
+}
+
+.player-shell.is-floating .ctrl-btn:not(.is-primary) {
+  background: rgba(14, 17, 26, 0.62);
+  border-color: rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(12px);
+}
