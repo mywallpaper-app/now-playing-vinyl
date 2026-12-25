@@ -24,9 +24,9 @@ export class FloatingMotesRenderer {
   private readonly canvas: HTMLCanvasElement
   private readonly ctx: CanvasRenderingContext2D | null
   private readonly motes: DustMote[] = []
-  private width = 1
-  private height = 1
-  private dpr = 1
+  private width = 0
+  private height = 0
+  private dpr = 0
   private cleared = true
 
   constructor(canvas: HTMLCanvasElement) {
@@ -56,13 +56,26 @@ export class FloatingMotesRenderer {
     this.width = safeW
     this.height = safeH
     this.dpr = nextDpr
+    this.canvas.style.width = `${safeW}px`
+    this.canvas.style.height = `${safeH}px`
     this.canvas.width = Math.round(safeW * nextDpr)
     this.canvas.height = Math.round(safeH * nextDpr)
     this.cleared = false
   }
 
+  release(): void {
+    if (this.canvas.width !== 0 || this.canvas.height !== 0) {
+      this.canvas.width = 0
+      this.canvas.height = 0
+    }
+    this.width = 0
+    this.height = 0
+    this.dpr = 0
+    this.cleared = true
+  }
+
   clear(): void {
-    if (this.cleared || !this.ctx) return
+    if (this.cleared || !this.ctx || this.canvas.width === 0 || this.canvas.height === 0) return
     this.ctx.setTransform(1, 0, 0, 1, 0, 0)
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
     this.cleared = true
@@ -74,13 +87,15 @@ export class FloatingMotesRenderer {
     masterAlpha: number,
     glowIntensity: number,
     lut: Uint8Array,
-    anchorRect: { cx: number; cy: number; rx: number; ry: number },
+    auraW: number,
+    auraH: number,
   ): void {
     if (!this.ctx) return
     if (masterAlpha <= 0.003) {
       this.clear()
       return
     }
+    this.resize(auraW, auraH)
     this.cleared = false
     const ctx = this.ctx
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
@@ -88,8 +103,10 @@ export class FloatingMotesRenderer {
     ctx.globalCompositeOperation = 'lighter'
 
     const glowBoost = 0.45 + Math.min(1.5, glowIntensity) * 0.55
-    const spreadX = Math.max(anchorRect.rx * 1.55, 220)
-    const spreadY = Math.max(anchorRect.ry * 1.65, 160)
+    const cx = this.width * 0.5
+    const cy = this.height * 0.5
+    const spreadX = Math.max(40, cx - 16)
+    const spreadY = Math.max(40, cy - 16)
 
     for (let i = 0; i < this.motes.length; i++) {
       const m = this.motes[i]!
@@ -103,13 +120,14 @@ export class FloatingMotesRenderer {
 
       const normX = (m.x - 0.5) * 2 + Math.sin(timeSec * m.swayFreq + m.phase) * m.swayAmp * 2
       const normY = (m.y - 0.5) * 2
-      const px = anchorRect.cx + normX * spreadX
-      const py = anchorRect.cy + normY * spreadY
+      const px = cx + normX * spreadX
+      const py = cy + normY * spreadY
 
-      // Smooth fade near top/bottom of drift envelope
-      const edgeFade = Math.sin(Math.max(0, Math.min(1, m.y)) * Math.PI)
+      // Smooth fade near all 4 edges of the bounded aura envelope
+      const edgeFadeY = Math.sin(Math.max(0, Math.min(1, m.y)) * Math.PI)
+      const edgeFadeX = Math.sin(Math.max(0, Math.min(1, px / Math.max(1, this.width))) * Math.PI)
       const twinkle = 0.62 + 0.38 * Math.sin(timeSec * m.twinkleFreq + m.phase * 1.7)
-      const alpha = Math.min(1, m.baseAlpha * edgeFade * twinkle * masterAlpha * glowBoost)
+      const alpha = Math.min(1, m.baseAlpha * edgeFadeY * edgeFadeX * twinkle * masterAlpha * glowBoost)
       if (alpha <= 0.01) continue
 
       const outerR = m.radius * (2.6 + glowBoost * 0.7)

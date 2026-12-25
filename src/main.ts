@@ -1,6 +1,6 @@
 import { connect, type SettingsOf } from '@mywallpaper/sdk'
 import definition from '../addon.ts'
-import { CASSETTE_H, CASSETTE_W, CassetteRenderer, tapeRadiiForProgress } from './cassette.ts'
+import { CassetteRenderer, tapeRadiiForProgress } from './cassette.ts'
 import { applyEditorialVisuals, buildFallbackCoverUri, type EditorialElements } from './editorial.ts'
 import {
   GRADIENT_LUT_SIZE,
@@ -12,7 +12,7 @@ import {
   sampleLutCss,
 } from './gradient.ts'
 import { FloatingMotesRenderer } from './motes.ts'
-import { TURNTABLE_H, TURNTABLE_W, TurntableRenderer } from './turntable.ts'
+import { TurntableRenderer } from './turntable.ts'
 import {
   DEMO_TRACKS,
   formatTime,
@@ -30,10 +30,9 @@ import {
 type Settings = SettingsOf<typeof definition>
 
 const FORMS: readonly PlayerForm[] = ['turntable', 'cassette', 'editorial']
-const ACTIVE_POLL_MS = 900
-const IDLE_POLL_MS = 1800
-const BACKOFF_POLL_MS = 3000
+const FALLBACK_POLL_MS = 3000
 const ESTIMATED_TRACK_DURATION_SEC = 222
+const AURA_PAD = 60
 
 const num = (v: unknown, fallback: number, lo: number, hi: number): number => {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback
@@ -188,13 +187,13 @@ const gradientLut = new Uint8Array(GRADIENT_LUT_SIZE * 4)
 let currentGradientKey = ''
 let cachedFallbackCover = ''
 
-// Build full DOM tree
+// Build full DOM tree (motes canvas sits strictly inside stage aura behind shell)
 const motesCanvas = el('canvas', 'motes-canvas')
 const stage = el('div', 'stage')
 const shell = el('section', 'player-shell')
 shell.setAttribute('aria-label', 'Now Playing Vinyl')
-stage.appendChild(shell)
-document.body.append(motesCanvas, stage)
+stage.append(motesCanvas, shell)
+document.body.append(stage)
 
 const motesRenderer = new FloatingMotesRenderer(motesCanvas)
 
@@ -204,8 +203,8 @@ let handleTransport: (action: MusicControlAction) => void = () => {}
 const ttView = el('div', 'form-view view-turntable')
 const ttPlatterWrap = el('div', 'tt-platter-wrap')
 const ttCanvas = el('canvas', 'tt-canvas')
-ttCanvas.width = TURNTABLE_W * 2
-ttCanvas.height = TURNTABLE_H * 2
+ttCanvas.width = 0
+ttCanvas.height = 0
 ttPlatterWrap.appendChild(ttCanvas)
 
 const ttConsole = el('div', 'tt-console')
@@ -243,8 +242,8 @@ const turntableRenderer = new TurntableRenderer(ttCanvas)
 const csView = el('div', 'form-view view-cassette')
 const csDeckWrap = el('div', 'cs-deck-wrap')
 const csCanvas = el('canvas', 'cs-canvas')
-csCanvas.width = CASSETTE_W * 2
-csCanvas.height = CASSETTE_H * 2
+csCanvas.width = 0
+csCanvas.height = 0
 
 const csLabelOverlay = el('div', 'cs-label-overlay')
 const csThumbWrap = el('div', 'cs-thumb-wrap')
@@ -373,20 +372,27 @@ let disposed = false
 let suspended = !mw.running()
 let pollInFlight = false
 let pollTimer: number | null = null
-let serviceHealthy = true
+let pushEventsActive = false
 
 let realTrack: TrackSnapshot | null = null
 let realTrackEstKey = ''
 let realTrackEstPos = 0
+let cachedThumbnailHash: string | null = null
+let cachedThumbnailUri: string | null = null
 
 let demoIndex = 0
 let demoPlaying = true
 let demoPositionSec = DEMO_TRACKS[0]!.initialPositionSec
 
+let currentArtworkHash: string | null = null
 let currentArtworkUrl: string | null = null
 let currentArtworkImg: HTMLImageElement | null = null
 let prevArtworkImg: HTMLImageElement | null = null
 let artFade = 1
+
+let cachedShellRect = { left: 0, top: 0, width: 526, height: 248 }
+let cachedAuraW = 526 + AURA_PAD * 2
+let cachedAuraH = 248 + AURA_PAD * 2
 
 let platterAngle = 0.42
 let platterOmega = 0
@@ -420,6 +426,7 @@ function getActiveTrack(): TrackSnapshot {
       playback: demoPlaying ? 'playing' : 'paused',
       controls: { play: true, pause: true, next: true, previous: true },
       thumbnail: d.thumbnail,
+      thumbnailHash: `demo:${demoIndex}`,
       hasExactTimeline: true,
       positionSec: demoPositionSec,
       durationSec: d.durationSec,
@@ -435,6 +442,7 @@ function getActiveTrack(): TrackSnapshot {
     playback: 'stopped',
     controls: { play: false, pause: false, next: false, previous: false },
     thumbnail: null,
+    thumbnailHash: null,
     hasExactTimeline: false,
     positionSec: 0,
     durationSec: 0,
@@ -443,8 +451,12 @@ function getActiveTrack(): TrackSnapshot {
   }
 }
 
-function loadArtwork(url: string | null): void {
-  if (url === currentArtworkUrl) return
+function loadArtwork(url: string | null, hash: string | null): void {
+  if (hash !== null && hash === currentArtworkHash && (currentArtworkImg !== null || url === null)) {
+    return
+  }
+  if (hash === null && url === currentArtworkUrl) return
+  currentArtworkHash = hash
   currentArtworkUrl = url
   if (!url) {
     prevArtworkImg = currentArtworkImg
@@ -458,7 +470,7 @@ function loadArtwork(url: string | null): void {
   const img = new Image()
   img.decoding = 'async'
   img.onload = () => {
-    if (disposed || currentArtworkUrl !== url) return
+    if (disposed || currentArtworkUrl !== url || currentArtworkHash !== hash) return
     prevArtworkImg = currentArtworkImg
     currentArtworkImg = img
     artFade = prevArtworkImg ? 0 : 1
@@ -466,7 +478,7 @@ function loadArtwork(url: string | null): void {
     renderFrame(0)
   }
   img.onerror = () => {
-    if (disposed || currentArtworkUrl !== url) return
+    if (disposed || currentArtworkUrl !== url || currentArtworkHash !== hash) return
     prevArtworkImg = null
     currentArtworkImg = null
     artFade = 1
@@ -475,18 +487,58 @@ function loadArtwork(url: string | null): void {
   img.src = url
 }
 
+function unwrapMusicPayload(raw: unknown): unknown {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    if (
+      'payload' in obj &&
+      obj.payload &&
+      typeof obj.payload === 'object' &&
+      !('title' in obj) &&
+      !('playback' in obj) &&
+      !('status' in obj)
+    ) {
+      return obj.payload
+    }
+  }
+  return raw
+}
+
 function ingestRealPayload(raw: unknown): void {
-  if (!raw || typeof raw !== 'object') {
+  const unwrapped = unwrapMusicPayload(raw)
+  if (!unwrapped || typeof unwrapped !== 'object') {
     realTrack = null
     return
   }
-  const p = raw as RawMusicPayload
+  const p = unwrapped as RawMusicPayload
   const title = typeof p.title === 'string' ? p.title.trim() : ''
   const artist = typeof p.artist === 'string' ? p.artist.trim() : ''
   const album = typeof p.album === 'string' ? p.album.trim() : ''
   const playback = parsePlayback(p.playback)
   const controls = parseControls(p.controls)
-  const thumbnail = safeThumbnailUri(p.thumbnail)
+  const rawHash =
+    typeof p.thumbnailHash === 'string' && p.thumbnailHash.trim().length > 0 ? p.thumbnailHash.trim() : null
+  const rawThumb = safeThumbnailUri(p.thumbnail)
+
+  // Reuse cached cover URI when thumbnailHash matches previous hash (avoids re-decoding identical covers)
+  let thumbnail: string | null
+  if (rawHash !== null) {
+    if (rawHash === cachedThumbnailHash && cachedThumbnailUri !== null) {
+      thumbnail = cachedThumbnailUri
+    } else if (rawThumb !== null) {
+      cachedThumbnailHash = rawHash
+      cachedThumbnailUri = rawThumb
+      thumbnail = rawThumb
+    } else {
+      cachedThumbnailHash = rawHash
+      cachedThumbnailUri = null
+      thumbnail = null
+    }
+  } else {
+    cachedThumbnailHash = null
+    cachedThumbnailUri = rawThumb
+    thumbnail = rawThumb
+  }
 
   if (!title && !artist && playback === 'stopped') {
     realTrack = null
@@ -533,6 +585,7 @@ function ingestRealPayload(raw: unknown): void {
     playback,
     controls,
     thumbnail,
+    thumbnailHash: rawHash,
     hasExactTimeline,
     positionSec,
     durationSec,
@@ -563,6 +616,12 @@ function updateGradientTokens(): void {
   shell.style.setProperty('--btn-fg', btnFg)
 }
 
+function releaseInactiveRenderers(): void {
+  if (options.form !== 'turntable') turntableRenderer.release()
+  if (options.form !== 'cassette') cassetteRenderer.release()
+  if (!options.floatingMotes) motesRenderer.release()
+}
+
 function updateShellSurfaceAndScale(): void {
   shell.dataset.form = options.form
   const surface = Math.max(0, Math.min(1, options.surfaceOpacity))
@@ -570,13 +629,14 @@ function updateShellSurfaceAndScale(): void {
   shell.classList.toggle('is-floating', isFloating)
 
   shell.style.setProperty('--corner-radius', `${options.cornerRadius}px`)
-  shell.style.setProperty('--surface-bg-top', (surface * 0.84).toFixed(3))
-  shell.style.setProperty('--surface-bg-bot', (surface * 0.92).toFixed(3))
-  shell.style.setProperty('--surface-border', (surface * 0.13).toFixed(3))
-  shell.style.setProperty('--surface-blur', `${(surface * 26).toFixed(1)}px`)
-  shell.style.setProperty('--surface-shadow', (surface * 0.52).toFixed(3))
-  shell.style.setProperty('--surface-shadow-sm', (surface * 0.34).toFixed(3))
-  shell.style.setProperty('--surface-highlight', (surface * 0.14).toFixed(3))
+  shell.style.setProperty('--surface-bg-top', (surface * 0.9).toFixed(3))
+  shell.style.setProperty('--surface-bg-mid', (surface * 0.93).toFixed(3))
+  shell.style.setProperty('--surface-bg-bot', (surface * 0.96).toFixed(3))
+  shell.style.setProperty('--surface-border', (surface * 0.15).toFixed(3))
+  shell.style.setProperty('--surface-shadow', (surface * 0.54).toFixed(3))
+  shell.style.setProperty('--surface-shadow-sm', (surface * 0.36).toFixed(3))
+  shell.style.setProperty('--surface-highlight', (surface * 0.16).toFixed(3))
+  shell.style.setProperty('--surface-inner-rim', (surface * 0.045).toFixed(3))
   shell.style.setProperty('--surface-rim-opacity', (surface * Math.min(1.2, options.glowIntensity)).toFixed(3))
   shell.style.opacity = options.opacity.toFixed(3)
 
@@ -590,14 +650,29 @@ function updateShellSurfaceAndScale(): void {
   shell.style.transform = `scale(${effectiveScale.toFixed(4)})`
 }
 
-function syncCatchRegions(): void {
+function refreshShellMetrics(): void {
   if (disposed) return
   const rect = shell.getBoundingClientRect()
-  if (rect.width < 2 || rect.height < 2) return
-  const x = Math.floor(rect.left)
-  const y = Math.floor(rect.top)
-  const w = Math.ceil(rect.width)
-  const h = Math.ceil(rect.height)
+  if (rect.width >= 2 && rect.height >= 2) {
+    cachedShellRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    const vw = Math.max(120, window.innerWidth)
+    const vh = Math.max(100, window.innerHeight)
+    cachedAuraW = Math.min(vw, Math.ceil(rect.width + AURA_PAD * 2))
+    cachedAuraH = Math.min(vh, Math.ceil(rect.height + AURA_PAD * 2))
+    if (options.floatingMotes && moteAlpha > 0.003) {
+      motesRenderer.resize(cachedAuraW, cachedAuraH)
+    }
+  }
+  syncCatchRegions()
+}
+
+function syncCatchRegions(): void {
+  if (disposed) return
+  if (cachedShellRect.width < 2 || cachedShellRect.height < 2) return
+  const x = Math.floor(cachedShellRect.left)
+  const y = Math.floor(cachedShellRect.top)
+  const w = Math.ceil(cachedShellRect.width)
+  const h = Math.ceil(cachedShellRect.height)
   const key = `${x},${y},${w},${h}`
   if (key === lastCatchRectKey) return
   lastCatchRectKey = key
@@ -663,13 +738,14 @@ function syncDomWithTrack(track: TrackSnapshot): void {
   applyControlsState(csControls, track, options.showControls)
   csControlsRow.classList.toggle('is-hidden', !options.showControls)
 
-  // Cover thumbnail for Cassette & Editorial
+  // Cover thumbnail for Cassette & Editorial (reuses hash key to avoid reassigning identical data URIs)
   const coverUrl = track.thumbnail ?? cachedFallbackCover
-  if (csThumbImg.dataset.src !== coverUrl) {
-    csThumbImg.dataset.src = coverUrl
+  const coverKey = track.thumbnail ? (track.thumbnailHash ?? coverUrl) : `fallback:${currentGradientKey}`
+  if (csThumbImg.dataset.coverKey !== coverKey) {
+    csThumbImg.dataset.coverKey = coverKey
     csThumbImg.src = coverUrl
   }
-  loadArtwork(track.thumbnail)
+  loadArtwork(track.thumbnail, track.thumbnailHash)
   updateProgressDom(track, true)
 }
 
@@ -768,41 +844,64 @@ function renderFrame(dtSec: number): void {
       }
     }
 
-    // Direct-drive vinyl motor acceleration / magnetic braking
-    const wTarget = targetPlatterOmega(isPlaying)
-    const motorRate = isPlaying ? 5.2 : 3.6
-    platterOmega += (wTarget - platterOmega) * (1 - Math.exp(-motorRate * dtSec))
-    if (!isPlaying && Math.abs(platterOmega) < 0.004) platterOmega = 0
-    platterAngle = (platterAngle + platterOmega * dtSec) % (Math.PI * 2)
+    // Direct-drive vinyl motor acceleration / magnetic braking (only active in turntable form)
+    if (options.form === 'turntable') {
+      const wTarget = targetPlatterOmega(isPlaying)
+      const motorRate = isPlaying ? 5.2 : 3.6
+      platterOmega += (wTarget - platterOmega) * (1 - Math.exp(-motorRate * dtSec))
+      if (!isPlaying && Math.abs(platterOmega) < 0.004) platterOmega = 0
+      platterAngle = (platterAngle + platterOmega * dtSec) % (Math.PI * 2)
 
-    // Critically-damped spring physics for brushed-aluminum tonearm cueing
-    const armTarget = isPlaying ? 1 : 0
-    const stiffness = 44
-    const damping = 13.4
-    const acc = (armTarget - tonearmPos) * stiffness - tonearmVel * damping
-    tonearmVel += acc * dtSec
-    tonearmPos += tonearmVel * dtSec
-    if (Math.abs(armTarget - tonearmPos) < 0.0008 && Math.abs(tonearmVel) < 0.0008) {
-      tonearmPos = armTarget
+      // Critically-damped spring physics for brushed-aluminum tonearm cueing
+      const armTarget = isPlaying ? 1 : 0
+      if (options.tonearm) {
+        const stiffness = 44
+        const damping = 13.4
+        const acc = (armTarget - tonearmPos) * stiffness - tonearmVel * damping
+        tonearmVel += acc * dtSec
+        tonearmPos += tonearmVel * dtSec
+        if (Math.abs(armTarget - tonearmPos) < 0.0008 && Math.abs(tonearmVel) < 0.0008) {
+          tonearmPos = armTarget
+          tonearmVel = 0
+        }
+      } else {
+        tonearmPos = armTarget
+        tonearmVel = 0
+      }
+    } else {
+      platterOmega = 0
+      tonearmPos = isPlaying ? 1 : 0
       tonearmVel = 0
     }
 
-    // Cassette dual-reel inverse-radius mechanical physics
-    const rTarget = targetReelBaseOmega(isPlaying)
-    reelBaseOmega += (rTarget - reelBaseOmega) * (1 - Math.exp(-4.8 * dtSec))
-    if (!isPlaying && Math.abs(reelBaseOmega) < 0.004) reelBaseOmega = 0
-    const { supplyR, takeUpR } = tapeRadiiForProgress(trackProgressRatio(track))
-    supplyAngle = (supplyAngle - reelBaseOmega * (28 / supplyR) * dtSec) % (Math.PI * 2)
-    takeUpAngle = (takeUpAngle - reelBaseOmega * (28 / takeUpR) * dtSec) % (Math.PI * 2)
+    // Cassette dual-reel inverse-radius mechanical physics (only active in cassette form)
+    if (options.form === 'cassette') {
+      const rTarget = targetReelBaseOmega(isPlaying)
+      reelBaseOmega += (rTarget - reelBaseOmega) * (1 - Math.exp(-4.8 * dtSec))
+      if (!isPlaying && Math.abs(reelBaseOmega) < 0.004) reelBaseOmega = 0
+      const { supplyR, takeUpR } = tapeRadiiForProgress(trackProgressRatio(track))
+      supplyAngle = (supplyAngle - reelBaseOmega * (28 / supplyR) * dtSec) % (Math.PI * 2)
+      takeUpAngle = (takeUpAngle - reelBaseOmega * (28 / takeUpR) * dtSec) % (Math.PI * 2)
+    } else {
+      reelBaseOmega = 0
+    }
 
     // Smooth fade for floating dust motes & editorial micro-EQ
     const targetMotes = isPlaying && options.floatingMotes ? 1 : 0
-    moteAlpha += (targetMotes - moteAlpha) * (1 - Math.exp(-3.4 * dtSec))
-    if (targetMotes === 0 && moteAlpha < 0.004) moteAlpha = 0
+    if (options.floatingMotes) {
+      moteAlpha += (targetMotes - moteAlpha) * (1 - Math.exp(-3.4 * dtSec))
+      if (targetMotes === 0 && moteAlpha < 0.004) moteAlpha = 0
+    } else {
+      moteAlpha = 0
+    }
 
-    const targetEq = isPlaying ? 1 : 0
-    eqEnergy += (targetEq - eqEnergy) * (1 - Math.exp(-6.2 * dtSec))
-    if (targetEq === 0 && eqEnergy < 0.004) eqEnergy = 0
+    const targetEq = isPlaying && options.form === 'editorial' ? 1 : 0
+    if (options.form === 'editorial') {
+      eqEnergy += (targetEq - eqEnergy) * (1 - Math.exp(-6.2 * dtSec))
+      if (targetEq === 0 && eqEnergy < 0.004) eqEnergy = 0
+    } else {
+      eqEnergy = 0
+    }
 
     // Album art crossfade
     if (artFade < 1) {
@@ -848,9 +947,13 @@ function renderFrame(dtSec: number): void {
     })
   } else {
     const coverUrl = latestTrack.thumbnail ?? cachedFallbackCover
+    const coverKey = latestTrack.thumbnail
+      ? (latestTrack.thumbnailHash ?? coverUrl)
+      : `fallback:${currentGradientKey}`
     applyEditorialVisuals(
       editorialElements,
       coverUrl,
+      coverKey,
       options.accentGradient,
       options.glowIntensity,
       eqEnergy,
@@ -858,21 +961,16 @@ function renderFrame(dtSec: number): void {
     )
   }
 
-  // Draw floating ambient dust motes (clears & skips completely when idle -> 0% CPU!)
+  // Draw floating ambient dust motes strictly inside the bounded card/turntable aura (ZERO per-frame layout reflow!)
   if (moteAlpha > 0.003 && options.floatingMotes) {
-    const rect = shell.getBoundingClientRect()
     motesRenderer.draw(
       dtSec,
       animTimeSec,
       moteAlpha * options.opacity,
       options.glowIntensity,
       gradientLut,
-      {
-        cx: rect.left + rect.width * 0.5,
-        cy: rect.top + rect.height * 0.5,
-        rx: Math.max(110, rect.width * 0.52),
-        ry: Math.max(90, rect.height * 0.55),
-      },
+      cachedAuraW,
+      cachedAuraH,
     )
   } else {
     motesRenderer.clear()
@@ -948,23 +1046,45 @@ handleTransport = (action: MusicControlAction) => {
     .then((res) => {
       if (disposed) return
       if (res && typeof res === 'object') {
-        ingestRealPayload(res)
-        syncDomWithTrack(getActiveTrack())
-        renderFrame(0)
-        syncFrameLoop()
+        applyIncomingTrackPayload(res)
+      } else if (!pushEventsActive) {
+        clearPollTimer()
+        scheduleNextPoll(240)
       }
-      clearPollTimer()
-      scheduleNextPoll(240)
     })
     .catch(() => {
-      if (!disposed) {
+      if (!disposed && !pushEventsActive) {
         clearPollTimer()
         scheduleNextPoll(600)
       }
     })
 }
 
-// --- MUSIC SERVICE POLLING ---
+// --- EVENT-DRIVEN MUSIC UPDATES (+ 3s FALLBACK POLL ONLY IF NO PUSH EVENTS) ---
+function applyIncomingTrackPayload(raw: unknown): void {
+  const prev = getActiveTrack()
+  const prevKey = prev.key
+  const prevPlayback = prev.playback
+  const prevThumbHash = prev.thumbnailHash
+  const prevThumb = prev.thumbnail
+  ingestRealPayload(raw)
+  const next = getActiveTrack()
+  const thumbChanged =
+    next.thumbnailHash !== null || prevThumbHash !== null
+      ? next.thumbnailHash !== prevThumbHash
+      : next.thumbnail !== prevThumb
+  if (
+    next.key !== prevKey ||
+    next.playback !== prevPlayback ||
+    thumbChanged ||
+    next.hasExactTimeline
+  ) {
+    syncDomWithTrack(next)
+    renderFrame(0)
+    syncFrameLoop()
+  }
+}
+
 function clearPollTimer(): void {
   if (pollTimer !== null) {
     window.clearTimeout(pollTimer)
@@ -973,7 +1093,7 @@ function clearPollTimer(): void {
 }
 
 function scheduleNextPoll(delayMs: number): void {
-  if (disposed || suspended || pollInFlight || pollTimer !== null) return
+  if (disposed || suspended || pushEventsActive || pollInFlight || pollTimer !== null) return
   pollTimer = window.setTimeout(() => {
     pollTimer = null
     void pollMusic()
@@ -986,53 +1106,50 @@ async function pollMusic(): Promise<void> {
   try {
     const res = await mw.call('mywallpaper/music@v1:read', {})
     if (disposed) return
-    serviceHealthy = true
-    const prevKey = getActiveTrack().key
-    const prevPlayback = getActiveTrack().playback
-    const prevThumb = getActiveTrack().thumbnail
-    ingestRealPayload(res)
-    const next = getActiveTrack()
-    if (
-      next.key !== prevKey ||
-      next.playback !== prevPlayback ||
-      next.thumbnail !== prevThumb ||
-      next.hasExactTimeline
-    ) {
-      syncDomWithTrack(next)
-      renderFrame(0)
-      syncFrameLoop()
-    }
+    applyIncomingTrackPayload(res)
   } catch {
-    serviceHealthy = false
+    // Provider may be temporarily unavailable; fallback poll retries gently if push events aren't active.
   } finally {
     pollInFlight = false
-    if (!disposed && !suspended) {
-      const isPlaying = getActiveTrack().playback === 'playing'
-      const delay = !serviceHealthy ? BACKOFF_POLL_MS : isPlaying ? ACTIVE_POLL_MS : IDLE_POLL_MS
-      scheduleNextPoll(delay)
+    if (!disposed && !suspended && !pushEventsActive) {
+      scheduleNextPoll(FALLBACK_POLL_MS)
     }
   }
 }
 
 function applyAll(): void {
+  releaseInactiveRenderers()
   updateGradientTokens()
   updateShellSurfaceAndScale()
   syncDomWithTrack(getActiveTrack())
+  refreshShellMetrics()
   renderFrame(0)
-  syncCatchRegions()
   syncFrameLoop()
 }
 
 function handleResize(): void {
-  motesRenderer.resize(window.innerWidth, window.innerHeight)
   updateShellSurfaceAndScale()
+  refreshShellMetrics()
   renderFrame(0)
-  syncCatchRegions()
 }
 
 const resizeObserver = new ResizeObserver(handleResize)
 resizeObserver.observe(document.documentElement)
 resizeObserver.observe(shell)
+
+const stopMusicChanged = mw.on('mywallpaper/music@v1:changed', (payload) => {
+  if (disposed) return
+  pushEventsActive = true
+  clearPollTimer()
+  if (suspended) return
+  applyIncomingTrackPayload(payload)
+})
+
+const stopLost = mw.onLost(() => {
+  if (!disposed && !suspended) {
+    void pollMusic()
+  }
+})
 
 const stopSettings = mw.onSettings((nextSettings) => {
   options = normalizeOptions(nextSettings)
@@ -1060,8 +1177,7 @@ const stopResume = mw.onResume(() => {
   }
 })
 
-// Initial draw + ready handshake
-motesRenderer.resize(window.innerWidth, window.innerHeight)
+// Initial draw + ready handshake + one initial music read
 applyAll()
 mw.ready()
 if (!suspended) {
@@ -1072,10 +1188,14 @@ mw.onDispose(() => {
   disposed = true
   clearPollTimer()
   stopAnimationLoop()
+  stopMusicChanged()
+  stopLost()
   stopSettings()
   stopSurroundings()
   stopSuspend()
   stopResume()
   resizeObserver.disconnect()
-  motesRenderer.clear()
+  turntableRenderer.release()
+  cassetteRenderer.release()
+  motesRenderer.release()
 })

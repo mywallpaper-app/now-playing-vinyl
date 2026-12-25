@@ -34,23 +34,68 @@ export function tapeRadiiForProgress(progress: number): { supplyR: number; takeU
 export class CassetteRenderer {
   private readonly canvas: HTMLCanvasElement
   private readonly ctx: CanvasRenderingContext2D | null
-  private dpr = 2
+  private dpr = 0
+  private shellShadowCache: HTMLCanvasElement | null = null
+  private shellShadowDpr = 0
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
     this.ctx = canvas.getContext('2d')
-    this.configureCanvas()
+    // Lazy allocation: canvas backing store is sized only when cassette form actually draws.
+  }
+
+  release(): void {
+    if (this.canvas.width !== 0 || this.canvas.height !== 0) {
+      this.canvas.width = 0
+      this.canvas.height = 0
+    }
+    this.dpr = 0
+    this.shellShadowCache = null
+    this.shellShadowDpr = 0
   }
 
   configureCanvas(): void {
-    const nextDpr = Math.max(2, Math.min(window.devicePixelRatio || 2, 3))
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2)
     const targetW = Math.round(CASSETTE_W * nextDpr)
     const targetH = Math.round(CASSETTE_H * nextDpr)
-    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH || this.dpr !== nextDpr) {
       this.dpr = nextDpr
       this.canvas.width = targetW
       this.canvas.height = targetH
+      this.shellShadowCache = null
+      this.shellShadowDpr = 0
     }
+  }
+
+  private ensureShellShadowCache(): HTMLCanvasElement {
+    if (this.shellShadowCache && this.shellShadowDpr === this.dpr) return this.shellShadowCache
+    const padX = 8
+    const padY = 8
+    const shellW = CASSETTE_W - padX * 2
+    const shellH = CASSETTE_H - padY * 2
+    const off = document.createElement('canvas')
+    off.width = Math.round(CASSETTE_W * this.dpr)
+    off.height = Math.round(CASSETTE_H * this.dpr)
+    const ctx = off.getContext('2d')
+    if (ctx) {
+      ctx.scale(this.dpr, this.dpr)
+      ctx.save()
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.52)'
+      ctx.shadowBlur = 16
+      ctx.shadowOffsetY = 6
+      const shellGrad = ctx.createLinearGradient(padX, padY, padX, padY + shellH)
+      shellGrad.addColorStop(0, 'rgba(30, 35, 48, 0.88)')
+      shellGrad.addColorStop(0.5, 'rgba(18, 21, 31, 0.84)')
+      shellGrad.addColorStop(1, 'rgba(13, 16, 24, 0.92)')
+      ctx.fillStyle = shellGrad
+      ctx.beginPath()
+      ctx.roundRect(padX, padY, shellW, shellH, 14)
+      ctx.fill()
+      ctx.restore()
+    }
+    this.shellShadowCache = off
+    this.shellShadowDpr = this.dpr
+    return off
   }
 
   draw(state: CassetteDrawState): void {
@@ -85,22 +130,11 @@ export class CassetteRenderer {
       ctx.fillRect(0, 0, CASSETTE_W, CASSETTE_H)
     }
 
-    // 2. Translucent smoked-polycarbonate outer cassette shell
+    // 2. Pre-baked translucent smoked-polycarbonate outer cassette shell + drop shadow (zero per-frame shadowBlur!)
     ctx.save()
+    ctx.drawImage(this.ensureShellShadowCache(), 0, 0, CASSETTE_W, CASSETTE_H)
     ctx.beginPath()
     ctx.roundRect(padX, padY, shellW, shellH, 14)
-    ctx.save()
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.52)'
-    ctx.shadowBlur = 16
-    ctx.shadowOffsetY = 6
-    const shellGrad = ctx.createLinearGradient(padX, padY, padX, padY + shellH)
-    shellGrad.addColorStop(0, 'rgba(30, 35, 48, 0.88)')
-    shellGrad.addColorStop(0.5, 'rgba(18, 21, 31, 0.84)')
-    shellGrad.addColorStop(1, 'rgba(13, 16, 24, 0.92)')
-    ctx.fillStyle = shellGrad
-    ctx.fill()
-    ctx.restore()
-
     // Clip interior details to shell silhouette
     ctx.clip()
 
@@ -224,12 +258,17 @@ export class CassetteRenderer {
     ctx.fillText('50', CASSETTE_W * 0.5, meterY + 6.5)
     ctx.fillText('100', meterX1, meterY + 6.5)
 
-    // Subtle glowing progress indicator tick on the center tape window meter
+    // Subtle glowing progress indicator tick on the center tape window meter (zero shadowBlur!)
     const tickX = meterX0 + Math.max(0, Math.min(1, state.progress)) * (meterX1 - meterX0)
     ctx.save()
     if (state.glowIntensity > 0.05) {
-      ctx.shadowColor = sampleLutCss(state.lut, state.progress, 0.85)
-      ctx.shadowBlur = 6
+      const tickHalo = ctx.createRadialGradient(tickX, meterY - 10, 0.5, tickX, meterY - 10, 6)
+      tickHalo.addColorStop(0, sampleLutCss(state.lut, state.progress, 0.72))
+      tickHalo.addColorStop(1, 'rgba(0, 0, 0, 0)')
+      ctx.fillStyle = tickHalo
+      ctx.beginPath()
+      ctx.arc(tickX, meterY - 10, 6, 0, Math.PI * 2)
+      ctx.fill()
     }
     ctx.fillStyle = sampleLutCss(state.lut, state.progress, 0.98)
     ctx.beginPath()

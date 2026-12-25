@@ -2,7 +2,7 @@
   "name": "@rayandu924/addon-now-playing-vinyl",
   "private": true,
   "license": "MIT",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "type": "module",
   "scripts": {
     "build": "vite build"

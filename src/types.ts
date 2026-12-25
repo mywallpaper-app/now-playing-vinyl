@@ -36,6 +36,7 @@ export interface RawMusicPayload {
   playback?: unknown
   controls?: unknown
   thumbnail?: unknown
+  thumbnailHash?: unknown
   position?: unknown
   duration?: unknown
   positionMs?: unknown
@@ -51,6 +52,7 @@ export interface TrackSnapshot {
   playback: PlaybackStatus
   controls: TrackControls
   thumbnail: string | null
+  thumbnailHash: string | null
   hasExactTimeline: boolean
   positionSec: number
   durationSec: number

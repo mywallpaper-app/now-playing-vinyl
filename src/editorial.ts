@@ -50,13 +50,14 @@ export interface EditorialElements {
 export function applyEditorialVisuals(
   els: EditorialElements,
   coverUrl: string,
+  coverKey: string,
   gradient: Gradient,
   glowIntensity: number,
   eqEnergy: number,
   timeSec: number,
 ): void {
-  if (els.artImage.dataset.src !== coverUrl) {
-    els.artImage.dataset.src = coverUrl
+  if (els.artImage.dataset.coverKey !== coverKey) {
+    els.artImage.dataset.coverKey = coverKey
     els.artImage.src = coverUrl
     els.artReflect.src = coverUrl
   }

@@ -38,35 +38,145 @@ const INNER_GROOVE_ANGLE = 2.235
 export class TurntableRenderer {
   private readonly canvas: HTMLCanvasElement
   private readonly ctx: CanvasRenderingContext2D | null
-  private dpr = 2
+  private dpr = 0
+
+  // Pre-baked offscreen caches (rebuilt ONLY on dpr / theme / sheen / glow changes)
+  private platterBaseCache: HTMLCanvasElement | null = null
+  private platterBaseDpr = 0
   private discCache: HTMLCanvasElement | null = null
   private discCacheDpr = 0
+  private labelOverlayCache: HTMLCanvasElement | null = null
+  private labelOverlayDpr = 0
+  private tonearmBaseCache: HTMLCanvasElement | null = null
+  private tonearmBaseDpr = 0
+  private sheenCache: HTMLCanvasElement | null = null
+  private sheenCacheKey = ''
+  private haloCache: HTMLCanvasElement | null = null
+  private haloCacheKey = ''
   private labelCacheKey = ''
   private proceduralLabel: HTMLCanvasElement | null = null
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
     this.ctx = canvas.getContext('2d')
-    this.configureCanvas()
+    // Lazy allocation: canvas backing store is sized only when turntable form actually draws.
+  }
+
+  private invalidateDprCaches(): void {
+    this.platterBaseCache = null
+    this.platterBaseDpr = 0
+    this.discCache = null
+    this.discCacheDpr = 0
+    this.labelOverlayCache = null
+    this.labelOverlayDpr = 0
+    this.tonearmBaseCache = null
+    this.tonearmBaseDpr = 0
+    this.sheenCache = null
+    this.sheenCacheKey = ''
+    this.haloCache = null
+    this.haloCacheKey = ''
+    this.proceduralLabel = null
+    this.labelCacheKey = ''
+  }
+
+  release(): void {
+    if (this.canvas.width !== 0 || this.canvas.height !== 0) {
+      this.canvas.width = 0
+      this.canvas.height = 0
+    }
+    this.dpr = 0
+    this.invalidateDprCaches()
   }
 
   configureCanvas(): void {
-    const nextDpr = Math.max(2, Math.min(window.devicePixelRatio || 2, 3))
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2)
     const targetW = Math.round(TURNTABLE_W * nextDpr)
     const targetH = Math.round(TURNTABLE_H * nextDpr)
-    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH || this.dpr !== nextDpr) {
       this.dpr = nextDpr
       this.canvas.width = targetW
       this.canvas.height = targetH
-      this.discCache = null
-      this.proceduralLabel = null
+      this.invalidateDprCaches()
     }
   }
 
+  /** Pre-bakes ambient optical halo radial gradient behind the platter. */
+  private ensureHaloCache(gradient: Gradient, lut: Uint8Array, glowIntensity: number): HTMLCanvasElement {
+    const glowScale = Math.min(1.5, Math.max(0, glowIntensity))
+    const key = `${this.dpr}:${gradientKey(gradient)}:${glowScale.toFixed(2)}`
+    if (this.haloCache && this.haloCacheKey === key) return this.haloCache
+
+    const baseR = RING_R + 22
+    const size = Math.ceil(baseR * 2 + 4)
+    const off = document.createElement('canvas')
+    off.width = Math.round(size * this.dpr)
+    off.height = Math.round(size * this.dpr)
+    const ctx = off.getContext('2d')
+    if (ctx) {
+      ctx.scale(this.dpr, this.dpr)
+      const c = size * 0.5
+      const halo = ctx.createRadialGradient(c, c, DISC_R * 0.52, c, c, baseR)
+      halo.addColorStop(0, sampleLutCss(lut, 0.18, 0.24 * glowScale))
+      halo.addColorStop(0.55, sampleLutCss(lut, 0.55, 0.14 * glowScale))
+      halo.addColorStop(1, sampleLutCss(lut, 0.9, 0))
+      ctx.fillStyle = halo
+      ctx.beginPath()
+      ctx.arc(c, c, baseR, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    this.haloCache = off
+    this.haloCacheKey = key
+    return off
+  }
+
+  /**
+   * Pre-bakes the machined dark-titanium platter base INCLUDING its soft drop shadow (`shadowBlur = 16`),
+   * eliminating per-frame Gaussian blur work completely during playback.
+   */
+  private ensurePlatterBaseCache(): HTMLCanvasElement {
+    if (this.platterBaseCache && this.platterBaseDpr === this.dpr) return this.platterBaseCache
+
+    const off = document.createElement('canvas')
+    off.width = Math.round(TURNTABLE_W * this.dpr)
+    off.height = Math.round(TURNTABLE_H * this.dpr)
+    const ctx = off.getContext('2d')
+    if (ctx) {
+      ctx.scale(this.dpr, this.dpr)
+      ctx.save()
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
+      ctx.shadowBlur = 16
+      ctx.shadowOffsetY = 6
+      const platterGrad = ctx.createLinearGradient(
+        CX - PLATTER_R,
+        CY - PLATTER_R,
+        CX + PLATTER_R,
+        CY + PLATTER_R,
+      )
+      platterGrad.addColorStop(0, '#363b48')
+      platterGrad.addColorStop(0.32, '#1a1d26')
+      platterGrad.addColorStop(0.68, '#101219')
+      platterGrad.addColorStop(1, '#2d3340')
+      ctx.fillStyle = platterGrad
+      ctx.beginPath()
+      ctx.arc(CX, CY, PLATTER_R, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
+
+    this.platterBaseCache = off
+    this.platterBaseDpr = this.dpr
+    return off
+  }
+
+  /**
+   * Pre-bakes BOTH the 48 chamfered Technics strobe speed dots AND the micro-groove lacquer vinyl disc
+   * into a single rotating offscreen surface (1 `drawImage` per frame instead of 48 arcs + disc blit).
+   */
   private ensureDiscCache(): HTMLCanvasElement {
     if (this.discCache && this.discCacheDpr === this.dpr) return this.discCache
     const pad = 4
-    const size = Math.ceil((DISC_R + pad) * 2)
+    const size = Math.ceil((PLATTER_R + pad) * 2)
     const off = document.createElement('canvas')
     off.width = Math.round(size * this.dpr)
     off.height = Math.round(size * this.dpr)
@@ -75,6 +185,17 @@ export class TurntableRenderer {
 
     ctx.scale(this.dpr, this.dpr)
     const c = size * 0.5
+
+    // 48 strobe speed dots along the chamfered platter edge (baked into rotating platter surface!)
+    const dotCount = 48
+    const dotR = PLATTER_R - 2.6
+    ctx.fillStyle = 'rgba(220, 230, 248, 0.24)'
+    for (let i = 0; i < dotCount; i++) {
+      const a = (i / dotCount) * Math.PI * 2
+      ctx.beginPath()
+      ctx.arc(c + Math.cos(a) * dotR, c + Math.sin(a) * dotR, i % 4 === 0 ? 1.15 : 0.65, 0, Math.PI * 2)
+      ctx.fill()
+    }
 
     // Deep lacquer vinyl body with subtle radial sheen
     const base = ctx.createRadialGradient(c, c, LABEL_R, c, c, DISC_R)
@@ -150,6 +271,227 @@ export class TurntableRenderer {
 
     this.discCache = off
     this.discCacheDpr = this.dpr
+    return off
+  }
+
+  /** Pre-bakes pressed-paper label vignette, embossed ring groove, and outer dark separator rim. */
+  private ensureLabelOverlayCache(): HTMLCanvasElement {
+    if (this.labelOverlayCache && this.labelOverlayDpr === this.dpr) return this.labelOverlayCache
+    const size = Math.ceil((LABEL_R + 3) * 2)
+    const off = document.createElement('canvas')
+    off.width = Math.round(size * this.dpr)
+    off.height = Math.round(size * this.dpr)
+    const ctx = off.getContext('2d')
+    if (ctx) {
+      ctx.scale(this.dpr, this.dpr)
+      const c = size * 0.5
+
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(c, c, LABEL_R, 0, Math.PI * 2)
+      ctx.clip()
+
+      const labelShade = ctx.createRadialGradient(c, c, 5, c, c, LABEL_R)
+      labelShade.addColorStop(0, 'rgba(0, 0, 0, 0.26)')
+      labelShade.addColorStop(0.28, 'rgba(0, 0, 0, 0)')
+      labelShade.addColorStop(0.88, 'rgba(0, 0, 0, 0.08)')
+      labelShade.addColorStop(1, 'rgba(0, 0, 0, 0.44)')
+      ctx.fillStyle = labelShade
+      ctx.fillRect(0, 0, size, size)
+
+      // Fine embossed groove at r = 13.5 like real pressed records
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
+      ctx.lineWidth = 0.7
+      ctx.beginPath()
+      ctx.arc(c, c, 13.5, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.restore()
+
+      // Crisp dark rim separating paper label from dead-wax
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.62)'
+      ctx.lineWidth = 1.2
+      ctx.beginPath()
+      ctx.arc(c, c, LABEL_R, 0, Math.PI * 2)
+      ctx.stroke()
+    }
+
+    this.labelOverlayCache = off
+    this.labelOverlayDpr = this.dpr
+    return off
+  }
+
+  /**
+   * Pre-bakes all 180 radial-gradient slices of the 5 anisotropic vinyl sheen wedges
+   * into a single offscreen canvas (rebuilt ONLY on dpr / theme / grooveSheen / glowIntensity change!).
+   */
+  private ensureSheenCache(state: TurntableDrawState): HTMLCanvasElement {
+    const sheen = Math.max(0, Math.min(1, state.grooveSheen))
+    const glow = Math.max(0, Math.min(1.5, state.glowIntensity))
+    const key = `${this.dpr}:${gradientKey(state.gradient)}:${sheen.toFixed(2)}:${glow.toFixed(2)}`
+    if (this.sheenCache && this.sheenCacheKey === key) return this.sheenCache
+
+    const size = Math.ceil((DISC_R + 2) * 2)
+    const off = document.createElement('canvas')
+    off.width = Math.round(size * this.dpr)
+    off.height = Math.round(size * this.dpr)
+    const ctx = off.getContext('2d')
+    if (ctx) {
+      ctx.scale(this.dpr, this.dpr)
+      const c = size * 0.5
+      ctx.translate(c, c)
+
+      // Clip strictly to grooved vinyl annulus
+      ctx.beginPath()
+      ctx.arc(0, 0, DISC_R - 0.8, 0, Math.PI * 2)
+      ctx.arc(0, 0, LABEL_R + 1.5, 0, Math.PI * 2, true)
+      ctx.clip()
+
+      const drawWedge = (
+        centerAngle: number,
+        halfSpread: number,
+        peakColor: string,
+        edgeColor: string,
+        composite: GlobalCompositeOperation,
+      ) => {
+        ctx.save()
+        ctx.globalCompositeOperation = composite
+        const slices = 36
+        const step = (halfSpread * 2) / slices
+        const g = ctx.createRadialGradient(0, 0, LABEL_R + 2, 0, 0, DISC_R)
+        g.addColorStop(0, edgeColor)
+        g.addColorStop(0.26, peakColor)
+        g.addColorStop(0.76, peakColor)
+        g.addColorStop(1, edgeColor)
+        ctx.fillStyle = g
+        for (let i = 0; i < slices; i++) {
+          const u = ((i + 0.5) / slices) * 2 - 1
+          const falloff = Math.exp(-u * u * 3.8)
+          const a0 = centerAngle + u * halfSpread - step * 0.62
+          const a1 = centerAngle + u * halfSpread + step * 0.62
+          ctx.globalAlpha = falloff
+          ctx.beginPath()
+          ctx.moveTo(0, 0)
+          ctx.arc(0, 0, DISC_R, a0, a1)
+          ctx.closePath()
+          ctx.fill()
+        }
+        ctx.restore()
+      }
+
+      // Primary top-left studio softbox twin reflection
+      drawWedge(
+        -Math.PI * 0.68,
+        0.42,
+        `rgba(244, 248, 255, ${(0.21 * sheen).toFixed(3)})`,
+        'rgba(244, 248, 255, 0)',
+        'screen',
+      )
+      // Crisp narrow specular core along primary axis
+      drawWedge(
+        -Math.PI * 0.68,
+        0.13,
+        `rgba(255, 255, 255, ${(0.24 * sheen).toFixed(3)})`,
+        'rgba(255, 255, 255, 0)',
+        'lighter',
+      )
+
+      // Opposed bottom-right warm accent-tinted reflection
+      drawWedge(
+        Math.PI * 0.32,
+        0.44,
+        sampleLutCss(state.lut, 0.45, 0.2 * sheen * (0.55 + glow * 0.35)),
+        sampleLutCss(state.lut, 0.45, 0),
+        'screen',
+      )
+      drawWedge(
+        Math.PI * 0.32,
+        0.14,
+        `rgba(255, 246, 232, ${(0.18 * sheen).toFixed(3)})`,
+        'rgba(255, 246, 232, 0)',
+        'lighter',
+      )
+
+      // Subtle secondary cross-iridescence glint on opposite diagonal
+      drawWedge(
+        -Math.PI * 0.16,
+        0.24,
+        sampleLutCss(state.lut, 0.82, 0.085 * sheen),
+        sampleLutCss(state.lut, 0.82, 0),
+        'screen',
+      )
+    }
+
+    this.sheenCache = off
+    this.sheenCacheKey = key
+    return off
+  }
+
+  /** Pre-bakes stationary tonearm rest post + gimbal mounting plate with drop shadow + anti-skate dial. */
+  private ensureTonearmBaseCache(): HTMLCanvasElement {
+    if (this.tonearmBaseCache && this.tonearmBaseDpr === this.dpr) return this.tonearmBaseCache
+
+    const off = document.createElement('canvas')
+    off.width = Math.round(TURNTABLE_W * this.dpr)
+    off.height = Math.round(TURNTABLE_H * this.dpr)
+    const ctx = off.getContext('2d')
+    if (ctx) {
+      ctx.scale(this.dpr, this.dpr)
+
+      // Subtle machined brushed-aluminum tonearm cradle rest post off the right edge of the platter
+      const restX = PIVOT_X + Math.cos(REST_ANGLE) * 96
+      const restY = PIVOT_Y + Math.sin(REST_ANGLE) * 96
+      ctx.save()
+      const restGrad = ctx.createRadialGradient(restX - 1.5, restY - 1.5, 0.5, restX, restY, 5.5)
+      restGrad.addColorStop(0, '#5a6275')
+      restGrad.addColorStop(0.6, '#232836')
+      restGrad.addColorStop(1, '#11141d')
+      ctx.fillStyle = restGrad
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
+      ctx.lineWidth = 0.9
+      ctx.beginPath()
+      ctx.arc(restX, restY, 5.0, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      ctx.strokeStyle = 'rgba(215, 224, 240, 0.5)'
+      ctx.lineWidth = 1.1
+      ctx.beginPath()
+      ctx.arc(restX, restY, 2.4, -Math.PI * 0.25, Math.PI * 0.75)
+      ctx.stroke()
+      ctx.restore()
+
+      // Gimbal circular mounting plate with pre-baked drop shadow
+      ctx.save()
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
+      ctx.shadowBlur = 10
+      ctx.shadowOffsetY = 3
+      const baseGrad = ctx.createRadialGradient(PIVOT_X - 5, PIVOT_Y - 5, 2, PIVOT_X, PIVOT_Y, 19)
+      baseGrad.addColorStop(0, '#444b5c')
+      baseGrad.addColorStop(0.5, '#20242f')
+      baseGrad.addColorStop(1, '#101219')
+      ctx.fillStyle = baseGrad
+      ctx.beginPath()
+      ctx.arc(PIVOT_X, PIVOT_Y, 18.5, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.arc(PIVOT_X, PIVOT_Y, 18.2, 0, Math.PI * 2)
+      ctx.stroke()
+
+      // Anti-skate micro dial next to gimbal
+      ctx.fillStyle = '#2c3240'
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+      ctx.lineWidth = 0.75
+      ctx.beginPath()
+      ctx.arc(PIVOT_X + 12.5, PIVOT_Y + 13, 3.8, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+    }
+
+    this.tonearmBaseCache = off
+    this.tonearmBaseDpr = this.dpr
     return off
   }
 
@@ -239,55 +581,26 @@ export class TurntableRenderer {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
     ctx.clearRect(0, 0, TURNTABLE_W, TURNTABLE_H)
 
-    // 1. Ambient optical halo behind the platter driven by accentGradient & glowIntensity
+    // 1. Pre-baked ambient optical halo behind the platter (1 drawImage, scaled by pulse)
     if (state.glowIntensity > 0.01) {
-      const glowScale = Math.min(1.5, state.glowIntensity)
       const pulse = state.isPlaying ? 1 + 0.04 * Math.sin(state.angle * 1.5) : 0.78
-      const haloR = (RING_R + 22) * pulse
-      const halo = ctx.createRadialGradient(CX, CY, DISC_R * 0.52, CX, CY, haloR)
-      halo.addColorStop(0, sampleLutCss(state.lut, 0.18, 0.24 * glowScale))
-      halo.addColorStop(0.55, sampleLutCss(state.lut, 0.55, 0.14 * glowScale))
-      halo.addColorStop(1, sampleLutCss(state.lut, 0.9, 0))
-      ctx.fillStyle = halo
-      ctx.beginPath()
-      ctx.arc(CX, CY, haloR, 0, Math.PI * 2)
-      ctx.fill()
+      const halo = this.ensureHaloCache(state.gradient, state.lut, state.glowIntensity)
+      const drawSize = (halo.width / this.dpr) * pulse
+      ctx.drawImage(halo, CX - drawSize * 0.5, CY - drawSize * 0.5, drawSize, drawSize)
     }
 
-    // 2. Silky glowing progress ring around the platter
+    // 2. Silky glowing progress ring around the platter (zero shadowBlur!)
     this.drawProgressRing(ctx, state)
 
-    // 3. Machined dark-titanium platter base + Technics-inspired strobe rim bevel
-    ctx.save()
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
-    ctx.shadowBlur = 16
-    ctx.shadowOffsetY = 6
-    const platterGrad = ctx.createLinearGradient(CX - PLATTER_R, CY - PLATTER_R, CX + PLATTER_R, CY + PLATTER_R)
-    platterGrad.addColorStop(0, '#363b48')
-    platterGrad.addColorStop(0.32, '#1a1d26')
-    platterGrad.addColorStop(0.68, '#101219')
-    platterGrad.addColorStop(1, '#2d3340')
-    ctx.fillStyle = platterGrad
-    ctx.beginPath()
-    ctx.arc(CX, CY, PLATTER_R, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.restore()
+    // 3. Pre-baked machined titanium platter base + soft drop shadow (1 drawImage, zero shadowBlur!)
+    const platterBase = this.ensurePlatterBaseCache()
+    ctx.drawImage(platterBase, 0, 0, TURNTABLE_W, TURNTABLE_H)
 
-    // Subtle strobe speed dots along the chamfered platter edge (rotating with platter!)
+    // 4. Rotating platter: pre-baked 48 strobe ring dots + micro-groove vinyl disc (1 drawImage!)
     ctx.save()
     ctx.translate(CX, CY)
     ctx.rotate(state.angle)
-    const dotCount = 48
-    const dotR = PLATTER_R - 2.6
-    ctx.fillStyle = 'rgba(220, 230, 248, 0.24)'
-    for (let i = 0; i < dotCount; i++) {
-      const a = (i / dotCount) * Math.PI * 2
-      ctx.beginPath()
-      ctx.arc(Math.cos(a) * dotR, Math.sin(a) * dotR, i % 4 === 0 ? 1.15 : 0.65, 0, Math.PI * 2)
-      ctx.fill()
-    }
 
-    // 4. Cached micro-groove vinyl disc (rotates cleanly at real RPM!)
     const disc = this.ensureDiscCache()
     const discSize = disc.width / this.dpr
     ctx.drawImage(disc, -discSize * 0.5, -discSize * 0.5, discSize, discSize)
@@ -308,37 +621,26 @@ export class TurntableRenderer {
     if (state.artwork) {
       this.drawCoverInLabel(ctx, state.artwork, state.artFade)
     }
-
-    // Pressed paper label ring embossing & subtle center vignette
-    const labelShade = ctx.createRadialGradient(0, 0, 5, 0, 0, LABEL_R)
-    labelShade.addColorStop(0, 'rgba(0, 0, 0, 0.26)')
-    labelShade.addColorStop(0.28, 'rgba(0, 0, 0, 0)')
-    labelShade.addColorStop(0.88, 'rgba(0, 0, 0, 0.08)')
-    labelShade.addColorStop(1, 'rgba(0, 0, 0, 0.44)')
-    ctx.fillStyle = labelShade
-    ctx.fillRect(-LABEL_R, -LABEL_R, LABEL_R * 2, LABEL_R * 2)
-
-    // Fine embossed groove at r = 13.5 like real pressed records
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
-    ctx.lineWidth = 0.7
-    ctx.beginPath()
-    ctx.arc(0, 0, 13.5, 0, Math.PI * 2)
-    ctx.stroke()
-
     ctx.restore() // end label clip
 
-    // Crisp dark rim separating paper label from dead-wax
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.62)'
-    ctx.lineWidth = 1.2
-    ctx.beginPath()
-    ctx.arc(0, 0, LABEL_R, 0, Math.PI * 2)
-    ctx.stroke()
+    // Pre-baked label shading, embossed groove & dark separator rim (1 drawImage!)
+    const labelOverlay = this.ensureLabelOverlayCache()
+    const overlaySize = labelOverlay.width / this.dpr
+    ctx.drawImage(labelOverlay, -overlaySize * 0.5, -overlaySize * 0.5, overlaySize, overlaySize)
 
     ctx.restore() // end rotating platter transform
 
-    // 6. Physical Anisotropic Twin Specular Wedges across the micro-grooves (screen-space!)
+    // 6. Pre-baked Physical Anisotropic Twin Specular Wedges (1 rotated drawImage instead of 180 gradients!)
     if (state.grooveSheen > 0.01) {
-      this.drawAnisotropicSheen(ctx, state)
+      const wobble = Math.sin(state.angle * 2.0) * 0.045
+      const sheen = this.ensureSheenCache(state)
+      const sheenSize = sheen.width / this.dpr
+      ctx.save()
+      ctx.translate(CX, CY)
+      ctx.rotate(wobble)
+      ctx.globalCompositeOperation = 'screen'
+      ctx.drawImage(sheen, -sheenSize * 0.5, -sheenSize * 0.5, sheenSize, sheenSize)
+      ctx.restore()
     }
 
     // 7. Center machined stainless-steel spindle pin (stationary studio lighting!)
@@ -375,10 +677,23 @@ export class TurntableRenderer {
 
     ctx.save()
     ctx.lineCap = 'round'
-    if (state.glowIntensity > 0.02) {
-      ctx.shadowColor = sampleLutCss(state.lut, 0.45, Math.min(0.85, 0.55 * state.glowIntensity))
-      ctx.shadowBlur = 10 * Math.min(1.5, state.glowIntensity)
+
+    // Fast multi-pass glow (replaces expensive per-frame ctx.shadowBlur!)
+    const glow = Math.min(1.5, Math.max(0, state.glowIntensity))
+    if (glow > 0.02) {
+      ctx.strokeStyle = sampleLutCss(state.lut, 0.45, Math.min(0.24, 0.14 * glow))
+      ctx.lineWidth = 2.8 + 5.2 * glow
+      ctx.beginPath()
+      ctx.arc(CX, CY, RING_R, startAngle, endAngle)
+      ctx.stroke()
+
+      ctx.strokeStyle = sampleLutCss(state.lut, 0.45, Math.min(0.36, 0.22 * glow))
+      ctx.lineWidth = 2.8 + 2.2 * glow
+      ctx.beginPath()
+      ctx.arc(CX, CY, RING_R, startAngle, endAngle)
+      ctx.stroke()
     }
+
     ctx.strokeStyle = ringGrad
     ctx.lineWidth = 2.8
     ctx.beginPath()
@@ -388,103 +703,19 @@ export class TurntableRenderer {
     // Bright glowing playhead bead at arc tip
     const headX = CX + Math.cos(endAngle) * RING_R
     const headY = CY + Math.sin(endAngle) * RING_R
+    if (glow > 0.02) {
+      const beadGlow = ctx.createRadialGradient(headX, headY, 0.5, headX, headY, 6 + 3 * glow)
+      beadGlow.addColorStop(0, sampleLutCss(state.lut, 0.45, Math.min(0.8, 0.55 * glow)))
+      beadGlow.addColorStop(1, 'rgba(0, 0, 0, 0)')
+      ctx.fillStyle = beadGlow
+      ctx.beginPath()
+      ctx.arc(headX, headY, 6 + 3 * glow, 0, Math.PI * 2)
+      ctx.fill()
+    }
     ctx.fillStyle = '#fff9ee'
     ctx.beginPath()
     ctx.arc(headX, headY, 2.5, 0, Math.PI * 2)
     ctx.fill()
-    ctx.restore()
-  }
-
-  private drawAnisotropicSheen(ctx: CanvasRenderingContext2D, state: TurntableDrawState): void {
-    const sheen = Math.max(0, Math.min(1, state.grooveSheen))
-    // Subtle realistic vinyl eccentricity wobble during rotation
-    const wobble = Math.sin(state.angle * 2.0) * 0.045
-
-    ctx.save()
-    ctx.translate(CX, CY)
-    // Clip to grooved vinyl annulus only
-    ctx.beginPath()
-    ctx.arc(0, 0, DISC_R - 0.8, 0, Math.PI * 2)
-    ctx.arc(0, 0, LABEL_R + 1.5, 0, Math.PI * 2, true)
-    ctx.clip()
-
-    const drawWedge = (
-      centerAngle: number,
-      halfSpread: number,
-      peakColor: string,
-      edgeColor: string,
-      composite: GlobalCompositeOperation,
-    ) => {
-      ctx.save()
-      ctx.globalCompositeOperation = composite
-      // Layered angular fan with smooth Gaussian falloff for silky optical anisotropy
-      const slices = 36
-      const step = (halfSpread * 2) / slices
-      for (let i = 0; i < slices; i++) {
-        const u = ((i + 0.5) / slices) * 2 - 1 // -1..1
-        const falloff = Math.exp(-u * u * 3.8)
-        const a0 = centerAngle + u * halfSpread - step * 0.62
-        const a1 = centerAngle + u * halfSpread + step * 0.62
-
-        const g = ctx.createRadialGradient(0, 0, LABEL_R + 2, 0, 0, DISC_R)
-        g.addColorStop(0, edgeColor)
-        g.addColorStop(0.26, peakColor)
-        g.addColorStop(0.76, peakColor)
-        g.addColorStop(1, edgeColor)
-
-        ctx.globalAlpha = falloff
-        ctx.fillStyle = g
-        ctx.beginPath()
-        ctx.moveTo(0, 0)
-        ctx.arc(0, 0, DISC_R, a0, a1)
-        ctx.closePath()
-        ctx.fill()
-      }
-      ctx.restore()
-    }
-
-    // Primary top-left studio softbox twin reflection
-    drawWedge(
-      -Math.PI * 0.68 + wobble,
-      0.42,
-      `rgba(244, 248, 255, ${(0.21 * sheen).toFixed(3)})`,
-      'rgba(244, 248, 255, 0)',
-      'screen',
-    )
-    // Crisp narrow specular core along primary axis
-    drawWedge(
-      -Math.PI * 0.68 + wobble,
-      0.13,
-      `rgba(255, 255, 255, ${(0.24 * sheen).toFixed(3)})`,
-      'rgba(255, 255, 255, 0)',
-      'lighter',
-    )
-
-    // Opposed bottom-right warm accent-tinted reflection
-    drawWedge(
-      Math.PI * 0.32 + wobble,
-      0.44,
-      sampleLutCss(state.lut, 0.45, 0.2 * sheen * (0.55 + state.glowIntensity * 0.35)),
-      sampleLutCss(state.lut, 0.45, 0),
-      'screen',
-    )
-    drawWedge(
-      Math.PI * 0.32 + wobble,
-      0.14,
-      `rgba(255, 246, 232, ${(0.18 * sheen).toFixed(3)})`,
-      'rgba(255, 246, 232, 0)',
-      'lighter',
-    )
-
-    // Subtle secondary cross-iridescence glint on opposite diagonal
-    drawWedge(
-      -Math.PI * 0.16 - wobble * 0.8,
-      0.24,
-      sampleLutCss(state.lut, 0.82, 0.085 * sheen),
-      sampleLutCss(state.lut, 0.82, 0),
-      'screen',
-    )
-
     ctx.restore()
   }
 
@@ -513,58 +744,9 @@ export class TurntableRenderer {
       OUTER_GROOVE_ANGLE + Math.max(0, Math.min(1, state.progress)) * (INNER_GROOVE_ANGLE - OUTER_GROOVE_ANGLE)
     const armAngle = REST_ANGLE + t * (playTargetAngle - REST_ANGLE)
 
-    // Subtle machined brushed-aluminum tonearm cradle rest post off the right edge of the platter
-    const restX = PIVOT_X + Math.cos(REST_ANGLE) * 96
-    const restY = PIVOT_Y + Math.sin(REST_ANGLE) * 96
-    ctx.save()
-    const restGrad = ctx.createRadialGradient(restX - 1.5, restY - 1.5, 0.5, restX, restY, 5.5)
-    restGrad.addColorStop(0, '#5a6275')
-    restGrad.addColorStop(0.6, '#232836')
-    restGrad.addColorStop(1, '#11141d')
-    ctx.fillStyle = restGrad
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
-    ctx.lineWidth = 0.9
-    ctx.beginPath()
-    ctx.arc(restX, restY, 5.0, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.stroke()
-    // Tiny U-clip groove on top of rest post
-    ctx.strokeStyle = 'rgba(215, 224, 240, 0.5)'
-    ctx.lineWidth = 1.1
-    ctx.beginPath()
-    ctx.arc(restX, restY, 2.4, -Math.PI * 0.25, Math.PI * 0.75)
-    ctx.stroke()
-    ctx.restore()
-
-    // Gimbal circular mounting plate (stationary machined base at top-right)
-    ctx.save()
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
-    ctx.shadowBlur = 10
-    ctx.shadowOffsetY = 3
-    const baseGrad = ctx.createRadialGradient(PIVOT_X - 5, PIVOT_Y - 5, 2, PIVOT_X, PIVOT_Y, 19)
-    baseGrad.addColorStop(0, '#444b5c')
-    baseGrad.addColorStop(0.5, '#20242f')
-    baseGrad.addColorStop(1, '#101219')
-    ctx.fillStyle = baseGrad
-    ctx.beginPath()
-    ctx.arc(PIVOT_X, PIVOT_Y, 18.5, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.restore()
-
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.arc(PIVOT_X, PIVOT_Y, 18.2, 0, Math.PI * 2)
-    ctx.stroke()
-
-    // Anti-skate micro dial next to gimbal
-    ctx.fillStyle = '#2c3240'
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
-    ctx.lineWidth = 0.75
-    ctx.beginPath()
-    ctx.arc(PIVOT_X + 12.5, PIVOT_Y + 13, 3.8, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.stroke()
+    // Pre-baked rest post + gimbal base with drop shadow + anti-skate dial (1 drawImage, zero shadowBlur!)
+    const tonearmBase = this.ensureTonearmBaseCache()
+    ctx.drawImage(tonearmBase, 0, 0, TURNTABLE_W, TURNTABLE_H)
 
     // Rotating tonearm assembly in local pivot coordinates
     ctx.save()
