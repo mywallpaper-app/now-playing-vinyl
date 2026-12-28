@@ -1,0 +1,65 @@
+<div class="stage">
+  <div class="vinyl-card">
+    <div class="card-bg"></div>
+    <div class="card-body">
+      <div class="platter-wrap">
+        <div class="platter-glow"></div>
+        <div class="vinyl-disc">
+          <div class="vinyl-grooves"></div>
+          <div class="vinyl-sheen"></div>
+          <div class="vinyl-label">
+            <div class="vinyl-spindle"></div>
+          </div>
+        </div>
+        <div class="tonearm">
+          <div class="tonearm-pivot"></div>
+          <div class="tonearm-bar"></div>
+          <div class="tonearm-head"></div>
+        </div>
+      </div>
+
+      <div class="meta-col">
+        <div class="status-row">
+          <div class="status-pill">
+            <span class="status-dot"></span>
+            <span class="status-text">{{media.state}}</span>
+          </div>
+          <span class="rpm-tag">{{setting.rpm}} RPM</span>
+        </div>
+
+        <div class="track-block">
+          <div class="track-title">{{media.title}}</div>
+          <div class="track-artist">{{media.artist}}</div>
+          <div class="track-album">{{media.album}}</div>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-track">
+            <div class="progress-fill"></div>
+          </div>
+          <span class="progress-pct">{{media.progress}}</span>
+        </div>
+
+        <div class="controls">
+          <button class="ctrl-btn" type="button" data-mw-action="music:previous" aria-label="Previous">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+              <rect x="2" y="3" width="2" height="10" rx="1" />
+              <path d="M13 3.2v9.6a.6.6 0 0 1-.95.49L5.5 8.49a.6.6 0 0 1 0-.98l6.55-4.8A.6.6 0 0 1 13 3.2Z" />
+            </svg>
+          </button>
+          <button class="ctrl-btn ctrl-play" type="button" data-mw-action="music:playPause" aria-label="Play or Pause">
+            <svg viewBox="0 0 18 18" width="16" height="16" fill="currentColor">
+              <path d="M4.2 3.1c0-.66.72-1.06 1.28-.72l8.9 5.4a.84.84 0 0 1 0 1.44l-8.9 5.4a.84.84 0 0 1-1.28-.72V3.1Z" />
+            </svg>
+          </button>
+          <button class="ctrl-btn" type="button" data-mw-action="music:next" aria-label="Next">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+              <rect x="12" y="3" width="2" height="10" rx="1" />
+              <path d="M3 3.2v9.6a.6.6 0 0 0 .95.49l6.55-4.8a.6.6 0 0 0 0-.98L3.95 2.71A.6.6 0 0 0 3 3.2Z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

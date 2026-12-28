@@ -11,6 +11,12 @@ export default defineAddon({
   services: {
     needs: [{ service: 'mywallpaper/music', major: 1 }],
   },
+  surface: {
+    kind: 'blitz',
+    html: 'widget.html',
+    css: 'widget.css',
+    refreshMs: 1000,
+  },
   settings: {
     design: section('design'),
     form: setting.list({
