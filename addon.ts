@@ -4,6 +4,7 @@ const whenTurntable = { setting: 'form', equals: 'turntable' }
 
 export default defineAddon({
   id: 'rayandu924/now-playing-vinyl',
+  madeWithAi: true,
   systems: ['windows', 'linux'],
   places: ['layer', 'desktop', 'slot'],
   pointer: 'take',
