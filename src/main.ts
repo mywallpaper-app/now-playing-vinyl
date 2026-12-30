@@ -142,12 +142,12 @@ interface TextTargets {
 function safeThumbnailUri(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
-  if (trimmed.length === 0 || trimmed.length > 1_500_000) return null
+  // Cap raster cover data URIs at ~512 KB (base64 overhead ~700 KB) and reject SVG scripts/SMIL.
+  if (trimmed.length === 0 || trimmed.length > 700_000) return null
   if (
     trimmed.startsWith('data:image/png;base64,') ||
     trimmed.startsWith('data:image/jpeg;base64,') ||
-    trimmed.startsWith('data:image/webp;base64,') ||
-    trimmed.startsWith('data:image/svg+xml')
+    trimmed.startsWith('data:image/webp;base64,')
   ) {
     return trimmed
   }
@@ -249,6 +249,11 @@ const csLabelOverlay = el('div', 'cs-label-overlay')
 const csThumbWrap = el('div', 'cs-thumb-wrap')
 const csThumbImg = el('img', 'cs-thumb-img')
 csThumbImg.alt = ''
+csThumbImg.onerror = () => {
+  if (cachedFallbackCover && csThumbImg.src !== cachedFallbackCover) {
+    csThumbImg.src = cachedFallbackCover
+  }
+}
 csThumbWrap.appendChild(csThumbImg)
 
 const csLabelMeta = el('div', 'cs-label-meta')
@@ -291,9 +296,19 @@ const edArtCol = el('div', 'ed-art-column')
 const edArtHalo = el('div', 'ed-art-halo')
 const edArtReflect = el('img', 'ed-art-reflect')
 edArtReflect.alt = ''
+edArtReflect.onerror = () => {
+  if (cachedFallbackCover && edArtReflect.src !== cachedFallbackCover) {
+    edArtReflect.src = cachedFallbackCover
+  }
+}
 const edArtFrame = el('div', 'ed-art-frame')
 const edArtImg = el('img', 'ed-art-img')
 edArtImg.alt = ''
+edArtImg.onerror = () => {
+  if (cachedFallbackCover && edArtImg.src !== cachedFallbackCover) {
+    edArtImg.src = cachedFallbackCover
+  }
+}
 const edArtSheen = el('div', 'ed-art-sheen')
 const edEqBadge = el('div', 'ed-eq-badge')
 const edEqBar0 = el('span', 'ed-eq-bar')
@@ -1005,7 +1020,7 @@ function syncFrameLoop(): void {
       if (!hasPendingMotion(getActiveTrack().playback === 'playing')) {
         stopAnimationLoop()
       }
-    })
+    }, { maxFps: 30 })
   }
 }
 
